@@ -2966,6 +2966,18 @@ async function registerUser(name){
   return {ok:true};
 }
 
+// Uygulama sürümü etiketi: AndroidBridge.getAppVersion() "v1.2.3 (9)" döner → "1.2.3 (9)".
+// Köprü yoksa (eski APK, tarayıcı) veya hata olursa '' döner.
+function getAppVerTag(){
+  try{
+    if(window.AndroidBridge && typeof AndroidBridge.getAppVersion==='function'){
+      const v=String(AndroidBridge.getAppVersion()||'').replace(/^v/i,'').trim();
+      if(/^[0-9][0-9A-Za-z.\-]{0,20}( \([0-9]{1,6}\))?$/.test(v)) return v;
+    }
+  }catch(e){}
+  return '';
+}
+
 async function saveScore(){
   if(!USERNAME) return;
   try{
@@ -2977,12 +2989,22 @@ async function saveScore(){
     // 22 Kasım 2026: eski 'shared_kv' içindeki 'score:*' çift yazımı KALDIRILDI.
     // Skor yalnızca 'scores' koleksiyonuna yazılır. ('user:*' kayıtları shared_kv'de
     // kalır — kullanıcı adı benzersizliği için registerUser hâlâ onları kullanıyor.)
+    // 13 Aralık 2026: yönetim panelinde "sürüme göre aktif oyuncu" tablosu için
+    // uygulama sürümü ('1.2.3 (9)') skor kaydına eklenir. Sürüm yalnızca yeni
+    // APK'da (AndroidBridge.getAppVersion) bilinir; eski APK/tarayıcıda alan yazılmaz.
+    // Firestore kuralları fazladan alanı reddederse sürümsüz kayıt TEKRAR denenir,
+    // böylece skor kaydı hiçbir koşulda bozulmaz.
+    const base={
+      name:USERNAME, iq:Number(iq)||0, score:Math.floor(SCORE)||0,
+      level:Math.floor(LEVEL)||0, earnedLevel:Math.floor(EARNED_LEVEL)||0, t:Date.now()
+    };
+    const ver=getAppVerTag();
+    const ref=db.collection('scores').doc(nameKey(USERNAME));
     try{
-      await db.collection('scores').doc(nameKey(USERNAME)).set({
-        name:USERNAME, iq:Number(iq)||0, score:Math.floor(SCORE)||0,
-        level:Math.floor(LEVEL)||0, earnedLevel:Math.floor(EARNED_LEVEL)||0, t:Date.now()
-      });
-    }catch(e2){ /* sessizce vazgeç */ }
+      await ref.set(ver?Object.assign({appVer:ver},base):base);
+    }catch(e2){
+      if(ver){ try{ await ref.set(base); }catch(e3){ /* sessizce vazgeç */ } }
+    }
   }catch(e){
     // Offline — skor merkezi tabloya yazılamadı, sessizce vazgeç (yerel ilerleme etkilenmez)
   }

@@ -46,7 +46,7 @@
   <div id="main" style="display:none">
 
   <h1>📊 MIND GAP — İstatistikler</h1>
-  <div class="sub">Yeni <b>scores</b> koleksiyonundan, sayım sorgularıyla hesaplanan özet (her açılış ~1-2 bin okuma; 5 dk önbellek)</div>
+  <div class="sub">Yeni <b>scores</b> koleksiyonundan, sayım sorgularıyla hesaplanan özet (her açılış ~1-2 bin okuma + son 30 gündeki aktif oyuncu sayısı kadar; 5 dk önbellek)</div>
   <div id="status">Yükleniyor…</div>
   <div id="report" style="display:none">
     <div class="grid">
@@ -65,6 +65,9 @@
       <div class="note" id="yesterdayEmpty" style="display:none">Dün kimse oynamamış.</div>
       <div class="note">Listeler en fazla 150 kişiyi gösterir (en son aktif olandan başlayarak). "Bugün/Dün" cihazınızın yerel takvim günüdür.</div></section>
     <section><h2>Son aktivite dağılımı (gün önce)</h2><div id="activityBars"></div></section>
+        <section><h2>📱 Son 30 günde aktif oyuncular — uygulama sürümüne göre</h2>
+      <table><thead><tr><th>Sürüm</th><th>Oyuncu</th><th>Pay</th></tr></thead><tbody id="verTable"></tbody></table>
+      <div class="note" id="verNote"></div></section>
     <section><h2>En yüksek puanlı 15 oyuncu</h2>
       <table><thead><tr><th>#</th><th>İsim</th><th>Ünvan seviyesi</th><th>IQ</th><th>Puan</th></tr></thead><tbody id="topTable"></tbody></table></section>
     <div class="note" id="stamp"></div>
@@ -104,19 +107,29 @@ function playerRows(list,tbodyId,emptyId){
   $(emptyId).style.display='none';
   tb.innerHTML=list.map((e,i)=>'<tr><td>'+(i+1)+'</td><td>'+escHtml(e.name)+'</td><td>'+fmtTime(e.t)+'</td><td>'+escHtml(e.score??'-')+'</td><td>'+escHtml(e.iq??'-')+'</td></tr>').join('');
 }
+// Son 30 günde aktif oyuncuların sürüm dağılımı: yalnızca 'appVer' alanı okunur (belge başına 1 okuma).
+// Not: appVer yalnızca v29 oyun dosyalarından sonra, oyuncunun skoru bir sonraki kaydedişinde yazılır;
+// alanı olmayanlar "sürüm bilgisi yok" grubuna girer (eski APK'lar veya henüz güncel kayıt yazmamış oyuncular).
+async function versionCounts(sinceMs,cap){
+  const res=await post(':runQuery',{structuredQuery:{from:[{collectionId:'scores'}],where:gte('t',sinceMs),select:{fields:[{fieldPath:'appVer'}]},limit:cap}});
+  const m={}; let n=0;
+  for(const x of res){ if(!x.document) continue; n++; const f=x.document.fields||{}; const v=(f.appVer&&f.appVer.stringValue)||''; m[v]=(m[v]||0)+1; }
+  return {m,n,capped:n>=cap};
+}
 const ERRS=[];
 const sf=(name,p,dflt)=>p.catch(e=>{ ERRS.push(name+': '+(e.message||e)); return dflt; });
 async function collect(){
   ERRS.length=0;
   const now=Date.now(), DAY=86400000;
   const ts=new Date(); ts.setHours(0,0,0,0); const tMs=ts.getTime(), yMs=tMs-DAY;
-  const [tot,a1,a7,a30,avgI,avgS,today,yest,top]=await Promise.all([
+  const [tot,a1,a7,a30,avgI,avgS,today,yest,top,ver]=await Promise.all([
     sf('toplam',count(null),0), sf('1g',count(gte('t',now-DAY)),0), sf('7g',count(gte('t',now-7*DAY)),0), sf('30g',count(gte('t',now-30*DAY)),0),
     sf('ortIQ',aggregate(null,[{alias:'iq',avg:{field:{fieldPath:'iq'}}}]),{}),
     sf('ortPuan',aggregate(null,[{alias:'sc',avg:{field:{fieldPath:'score'}}}]),{}),
     sf('bugun',query({where:gte('t',tMs),orderBy:[{field:{fieldPath:'t'},direction:'DESCENDING'}],limit:150}),[]),
     sf('dun',query({where:and(gte('t',yMs),lt('t',tMs)),orderBy:[{field:{fieldPath:'t'},direction:'DESCENDING'}],limit:150}),[]),
-    sf('en-yuksek',query({orderBy:[{field:{fieldPath:'score'},direction:'DESCENDING'}],limit:15}),[])
+    sf('en-yuksek',query({orderBy:[{field:{fieldPath:'score'},direction:'DESCENDING'}],limit:15}),[]),
+    sf('surum',versionCounts(now-30*DAY,5000),{m:{},n:0,capped:false})
   ]);
   const edges=[0,1,2,4,8,15,31]; const labels=['Bugün','Dün','2-3 gün','4-7 gün','8-14 gün','15-30 gün','30+ gün'];
   const cum=await Promise.all(edges.map(d=>sf('dagilim'+d,count(gte('t',now-d*DAY)),0))); // d günden yeni olanlar (kümülatif)
@@ -126,7 +139,17 @@ async function collect(){
   const within=[0,cum[1],cum[2],cum[3],cum[4],cum[5],cum[6]]; // 0 gün: yok; 1,2,4,8,15,31 gün içinde
   const rows=[ {label:labels[0],count:within[1]}, {label:labels[1],count:within[2]-within[1]}, {label:labels[2],count:within[3]-within[2]},
     {label:labels[3],count:within[4]-within[3]}, {label:labels[4],count:within[5]-within[4]}, {label:labels[5],count:within[6]-within[5]}, {label:labels[6],count:tot-within[6]} ];
-  return {at:now,tot,a1,a7,a30,iq:(avgI&&avgI.iq!=null)?avgI.iq:null,sc:(avgS&&avgS.sc!=null)?avgS.sc:null,errs:ERRS.slice(),today,yest,top,rows};
+  return {at:now,tot,a1,a7,a30,iq:(avgI&&avgI.iq!=null)?avgI.iq:null,sc:(avgS&&avgS.sc!=null)?avgS.sc:null,errs:ERRS.slice(),today,yest,top,rows,ver};
+}
+function renderVer(v){
+  const tb=$('verTable'), note=$('verNote');
+  if(!v||!v.n){ tb.innerHTML=''; note.textContent='Son 30 günde aktif oyuncu bulunamadı veya sürüm sorgusu başarısız oldu.'; return; }
+  const keys=Object.keys(v.m).filter(k=>k!=='').sort((a,b)=>{ const na=parseInt((a.match(/\((\d+)\)/)||[0,0])[1],10), nb=parseInt((b.match(/\((\d+)\)/)||[0,0])[1],10); return nb-na; });
+  const rows=keys.map(k=>({label:k,count:v.m[k]}));
+  if(v.m['']) rows.push({label:'Sürüm bilgisi yok',count:v.m['']});
+  tb.innerHTML=rows.map(r=>'<tr><td>'+escHtml(r.label)+'</td><td>'+r.count+'</td><td>%'+(r.count/v.n*100).toFixed(1)+'</td></tr>').join('')
+    +'<tr><td><b>Toplam</b></td><td><b>'+v.n+'</b></td><td></td></tr>';
+  note.textContent='"Sürüm bilgisi yok": eski uygulama sürümleri (1.2.1 ve öncesi) ya da v29 oyun dosyalarından sonra skorunu henüz yeniden kaydetmemiş oyuncular. Sürüm, oyuncunun SON skor kaydında yazılır; zamanla bu grup yalnızca eski sürümleri gösterir.'+(v.capped?' (İlk 5000 kayıt sayıldı.)':'');
 }
 function render(d){
   $('totalUsers').textContent=d.tot; $('active1d').textContent=d.a1; $('active7d').textContent=d.a7; $('active30d').textContent=d.a30;
@@ -134,15 +157,16 @@ function render(d){
   playerRows(d.today,'todayTable','todayEmpty'); playerRows(d.yest,'yesterdayTable','yesterdayEmpty');
   bars($('activityBars'),d.rows);
   $('topTable').innerHTML=d.top.map((e,i)=>'<tr><td>'+(i+1)+'</td><td>'+escHtml(e.name)+'</td><td>'+escHtml(e.earnedLevel??'-')+'</td><td>'+escHtml(e.iq??'-')+'</td><td>'+escHtml(e.score??'-')+'</td></tr>').join('');
+  renderVer(d.ver);
   $('stamp').textContent='Hesaplanma: '+new Date(d.at).toLocaleString('tr-TR')+' (5 dakika önbellek)'+((d.errs&&d.errs.length)?' — HATALAR: '+d.errs.join(' | '):'');
   statusEl.style.display='none'; $('report').style.display='block';
 }
 async function run(){
   try{
-    let cached=null; try{ cached=JSON.parse(sessionStorage.getItem('mg_stats_v1')||'null'); }catch(e){}
+    let cached=null; try{ cached=JSON.parse(sessionStorage.getItem('mg_stats_v2')||'null'); }catch(e){}
     if(cached&&Date.now()-cached.at<300000){ render(cached); return; }
     const d=await collect();
-    if(!(d.errs&&d.errs.length)){ try{ sessionStorage.setItem('mg_stats_v1',JSON.stringify(d)); }catch(e){} }
+    if(!(d.errs&&d.errs.length)){ try{ sessionStorage.setItem('mg_stats_v2',JSON.stringify(d)); }catch(e){} }
     render(d);
   }catch(err){ statusEl.innerHTML='<span class="err">Hata: '+escHtml(String(err.message||err))+'</span>'; }
 }
