@@ -73,6 +73,10 @@
   <h2>Son 14 günde yeni üye</h2>
   <div id="daily"></div>
 
+  <h2>Ödeme hunisi (anonim sayaç, son 30 gün)</h2>
+  <p class="sub">Yeni sürüm (ücretsiz bölüm 5) yayınlanana kadar boş görünür. Deneme başlatıldı sayısı, yalnızca uygulama içinden başarılı satın alma sonrası sayılır.</p>
+  <div style="overflow-x:auto"><table id="events"></table></div>
+
   <h2>Aktif abonelikler</h2>
   <div id="plans"></div>
 
@@ -122,9 +126,20 @@ async function fetchStats(){
   return r.json();
 }
 
+async function fetchEvents(){
+  const r = await fetch(SB_URL + '/rest/v1/rpc/admin_event_counts', {
+    method:'POST',
+    headers:{'apikey':SB_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'},
+    body:'{}'
+  });
+  if(!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
 async function show(){
   try{
     lastData = await fetchStats();
+    try{ lastEvents = await fetchEvents(); }catch(e){ lastEvents = []; }
   }catch(e){
     token = null; store('cp_token', null);
     $('app').classList.add('hidden'); $('loginBox').classList.remove('hidden');
@@ -142,8 +157,25 @@ function fmtDate(s){
 }
 function td(text, cls){ const c = document.createElement('td'); c.textContent = text; if(cls) c.className = cls; return c; }
 
+let lastEvents = [];
+const EVENT_NAMES = [['limit_reached','Ücretsiz sınıra ulaşıldı'],['paywall_view','Ödeme ekranı görüntülendi'],['plan_selected','Plan seçildi'],['trial_started','Deneme başlatıldı']];
+function renderEvents(){
+  const t = $('events'); t.textContent = '';
+  const h = document.createElement('tr');
+  ['Olay','Misafir 7g','Üye 7g','Misafir 30g','Üye 30g'].forEach((x,i)=>{ const c = document.createElement('th'); c.textContent = x; h.append(c); });
+  t.append(h);
+  const cut = new Date(Date.now()-7*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Istanbul'});
+  EVENT_NAMES.forEach(([k,label])=>{
+    const sum = (mode,week)=> lastEvents.filter(e=>e.event===k && e.mode===mode && (!week || e.day>=cut)).reduce((a,e)=>a+e.n,0);
+    const r = document.createElement('tr');
+    r.append(td(label), td(sum('guest',true),'n'), td(sum('member',true),'n'), td(sum('guest',false),'n'), td(sum('member',false),'n'));
+    t.append(r);
+  });
+}
+
 function render(){
   const d = lastData;
+  renderEvents();
   $('gen').textContent = 'Anlık özet: ' + fmtDate(d.generated_at);
 
   const cards = [
@@ -202,7 +234,7 @@ function renderUsers(){
   const showTest = $('showTest').checked;
   const t = $('tbl'); t.textContent = '';
   const head = document.createElement('tr');
-  ['Üye','Kayıt','Son aktif','Bölüm','Plan'].forEach(h=>{ const c = document.createElement('th'); c.textContent = h; head.append(c); });
+  ['Üye','Uygulama','Kayıt','Son aktif','Bölüm','Plan'].forEach(h=>{ const c = document.createElement('th'); c.textContent = h; head.append(c); });
   t.append(head);
   const list = lastData.users.filter(u => showTest || !u.is_test);
   if(!list.length){ const r = document.createElement('tr'); r.append(td('Üye yok.')); t.append(r); return; }
@@ -216,6 +248,7 @@ function renderUsers(){
     const pv = document.createElement('span'); pv.className = 'tag'; pv.textContent = u.provider === 'google' ? 'Google' : 'E-posta'; c1.append(pv);
     if(u.is_test){ const tg = document.createElement('span'); tg.className = 'tag test'; tg.textContent = 'test'; c1.append(tg); }
     r.append(c1);
+    r.append(td(u.app || 'Civciv İngilizce'));
     r.append(td(fmtDate(u.created_at)));
     const last = [u.last_sign_in_at, u.last_progress].filter(Boolean).sort().pop();
     r.append(td(fmtDate(last)));
