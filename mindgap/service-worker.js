@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mindgap-v29'; // ⚠️ Her yeni index.html güncellemesinde bu numarayı artır (v17, v18...)
+const CACHE_NAME = 'mindgap-v30'; // ⚠️ Her yeni index.html güncellemesinde bu numarayı artır (v17, v18...)
 const ASSETS = [
   './index.html',
   './manifest.json',

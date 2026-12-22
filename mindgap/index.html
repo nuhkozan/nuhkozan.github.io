@@ -1443,6 +1443,7 @@ async function checkWin(){
   // her zaman kaydedilir), ama PUAN/IQ/ÜNVAN/SIRALAMA sadece kullanıcı adı
   // TANIMLI ve merkezi storage'a ERİŞİLEBİLİRSE (online) işlenir.
   const isFirstTime=markLevelCompleted(LEVEL); // true = ilk kez çözülüyor
+  LAST_WIN_FIRST=isFirstTime;
   // Analytics: bölüm tamamlama — hangi bölümde oyuncuların takıldığı/bıraktığı
   // (drop-off) Firebase Console'da funnel olarak görülebilsin diye standart
   // 'level_end' olayını kullanıyoruz.
@@ -1584,6 +1585,7 @@ document.getElementById('nextLvlBtn').onclick=()=>{
     showRateModal();
     return;
   }
+  if(ilOnLevelComplete(advanceToNextLevel)) return; // geçişli reklam gösteriliyorsa ilerleme reklam kapanınca devam eder
   advanceToNextLevel();
 };
 
@@ -1994,6 +1996,7 @@ let hintUsed=0; // bu bölümde kullanılan ipucu sayısı
 // Bu oturumda ipucu kullanılan bölümler — Sıfırla/Önceki-Sonraki ile sıfırlanmaz;
 // ipucusuz-çözüm bonusu için bu bölümler sayılmaz.
 const HINTED_LEVELS=new Set();
+let noHintLoggedLevel=-1; // bu bölüm için 'ipucu bitti' olayı bir kez yazılır
 
 // Bu bölümde kalan ipucu = kalan temel hak + kalıcı bonus havuzu.
 function hintBaseFor(){ return GRID===5?1:GRID===6?2:GRID===7?3:GRID===8?4:5; }
@@ -2007,6 +2010,7 @@ function updateHintCount(){
     el.textContent=String(n);
     el.classList.toggle('zero',n<=0);
     if(n<=0) maybePrepareAd(); // ipucu bitti: oyuncu yakında reklam isteyecek, şimdiden hazırla
+    if(n<=0 && noHintLoggedLevel!==LEVEL){ noHintLoggedLevel=LEVEL; logAnalyticsEvent('no_hints_left',{level_name:String(LEVEL+1)}); }
   }catch(e){}
 }
 // Ekstra ipucu kazanıldı: düğme zıplar, "+1 💡" yukarı süzülür, ses + titreşim.
@@ -2139,12 +2143,68 @@ window.onAdsSdkInitialized=function(){ try{ if(hintRemaining()<=0) maybePrepareA
 // normal şekilde işler. Ödül kazanıldığı için, oyuncu o sırada başka bölüme geçmiş
 // olsa bile verilir.
 function grantAdHint(){
+  try{ ilSetCount(0); }catch(e){} // ödüllü reklam izlendi: geçişli reklam sayacı sıfırlanır
   BONUS_HINTS++;
   localStorage_set('pz_bonushints',String(BONUS_HINTS));
   logAnalyticsEvent('watch_rewarded_ad', {level_name: String(LEVEL+1), completed: 1, reward: 'hint'});
   showToast(T('adHintEarned'),2400);
   celebrateExtraHint();
 }
+
+// ── Reklam teklifi hunisi (Analytics): ipucu bitti → butona basıldı → reklam çıktı → ödül ──
+function adReadyNow(){
+  try{ return !!(window.AndroidBridge && typeof window.AndroidBridge.isRewardedAdReady==='function' && window.AndroidBridge.isRewardedAdReady()); }
+  catch(e){ return false; }
+}
+function logAdOutcome(outcome){
+  try{ logAnalyticsEvent('ad_offer_outcome',{outcome:outcome,level_name:String(LEVEL+1)}); }catch(e){}
+}
+
+// ═══════════════════════════════════════════════════════
+// GEÇİŞLİ REKLAM — ilk 3 bölümde yok; sonrasında her 3 bölümün (ilk kez çözülen)
+// bitişinde "Sonraki bölüm" düğmesine basılınca. Yalnızca native köprüde
+// showInterstitialIfReady varsa (1.2.6+) çalışır; eski sürümlerde ve tarayıcıda sessizce hiçbir şey yapmaz.
+// Native; hazır değilse ya da bekleme süresi (2 dk) dolmadıysa false döner → oyuncu hiç beklemez.
+// ═══════════════════════════════════════════════════════
+const IL_EVERY=3;        // kaç bölümde bir
+const IL_FREE_LEVELS=3;  // ilk 3 bölümde reklam yok
+let LAST_WIN_FIRST=false; // son kazanılan bölüm ilk kez mi çözüldü (tekrar oynamalar sayılmaz)
+function ilBridge(){ return !!(window.AndroidBridge && typeof window.AndroidBridge.showInterstitialIfReady==='function'); }
+function ilCount(){ const n=parseInt(localStorage_get('pz_il_n')||'0',10); return (isFinite(n)&&n>0)?n:0; }
+function ilSetCount(n){ localStorage_set('pz_il_n',String(n)); }
+// Sıradaki bölüm tamamlanışında reklam çıkacaksa, bölüm oynanırken arka planda yükle.
+function ilPrepareIfNear(){
+  try{
+    if(!ilBridge()||window.MG_TEST_MODE) return;
+    if(typeof window.AndroidBridge.prepareInterstitial!=='function') return;
+    if(LEVEL+1>IL_FREE_LEVELS && ilCount()+1>=IL_EVERY) window.AndroidBridge.prepareInterstitial();
+  }catch(e){}
+}
+// "Sonraki bölüm" basıldığında çağrılır. true dönerse reklam ekranda; cb reklam kapanınca çalışır.
+function ilOnLevelComplete(cb){
+  try{
+    if(!ilBridge()||window.MG_TEST_MODE||adInProgress) return false;
+    if(!LAST_WIN_FIRST||LEVEL+1<=IL_FREE_LEVELS) return false;
+    const n=ilCount()+1;
+    ilSetCount(n);
+    if(n<IL_EVERY) return false;
+    let started=false;
+    try{ started=!!window.AndroidBridge.showInterstitialIfReady(); }catch(e){}
+    logAnalyticsEvent('interstitial_attempt',{level_name:String(LEVEL+1),shown:started?1:0});
+    if(!started) return false; // hazır değil / bekleme süresi: sayaç korunur, sonraki bölümde tekrar denenir
+    ilSetCount(0);
+    let done=false, t=null;
+    const finish=function(){
+      if(done) return; done=true;
+      clearTimeout(t); window.onInterstitialClosed=null;
+      cb();
+    };
+    t=setTimeout(finish,90000); // güvenlik ağı: native haber vermezse oyun yine de ilerler
+    window.onInterstitialClosed=finish;
+    return true;
+  }catch(e){ return false; }
+}
+window.onInterstitialClosed=null;
 
 function hasNativeAdBridge(){
   return !!(window.AndroidBridge && typeof window.AndroidBridge.showRewardedAd==='function');
@@ -2158,6 +2218,7 @@ document.getElementById('solveBtn').onclick=()=>{
     // dener; bu süre içinde reklam gelirse gösterilir, gelmezse süre dolunca
     // "reklam yok, tekrar dene" denir (ipucu verilmez).
     if(adSessionActive) return;
+    logAnalyticsEvent('ad_offer_click',{level_name:String(LEVEL+1),hints_left:hintRemaining(),ready:adReadyNow()?1:0});
     adSessionActive=true;
     adAlreadyHandled=false;
     adInProgress=true;
@@ -2191,6 +2252,7 @@ document.getElementById('solveBtn').onclick=()=>{
       if(adAlreadyHandled) return;
       adAlreadyHandled=true;
       endAdSession();
+      logAdOutcome('timeout');
       showToast(T('adTimeoutFallback')+((window.MG_TEST_MODE&&lastAdDebugMsg)?' — '+lastAdDebugMsg:''),4000); // teknik ayrıntı yalnız test modunda
     }, 10000);
 
@@ -2247,6 +2309,7 @@ window.onAdPaidEvent=function(value, currencyCode, adUnitId){
 };
 
 window.onRewardedAdShowing=function(){
+  logAdOutcome('showing');
   // Reklam artık GERÇEKTEN ekranda — 2 saniyede bir tekrar deneyen döngüyü
   // ve 10 saniyelik "vazgeç" zaman aşımını DURDUR. Aksi hâlde:
   // (a) döngü showRewardedAd()'ı tekrar çağırıp İKİNCİ bir reklamı kuyruğa
@@ -2268,6 +2331,7 @@ window.onRewardEarned=function(){
   // reklam için bu callback'i yalnızca bir kez çağırır.
   adAlreadyHandled=true;
   endAdSession();
+  logAdOutcome('rewarded');
   grantAdHint();
 };
 window.onRewardedAdClosedWithoutReward=function(){
@@ -2277,6 +2341,7 @@ window.onRewardedAdClosedWithoutReward=function(){
   if(adAlreadyHandled){ endAdSession(); return; }
   adAlreadyHandled=true;
   endAdSession();
+  logAdOutcome('closed_early');
   showToast(T('adClosedNoReward'),3000);
 };
 window.onRewardedAdFailed=function(msg){
@@ -2285,6 +2350,7 @@ window.onRewardedAdFailed=function(msg){
   if(msg) lastAdDebugMsg=msg;
   adAlreadyHandled=true;
   endAdSession();
+  logAdOutcome('failed');
   showToast(T('adFailed'),3000);
 };
 window.onRewardedAdNotReady=function(msg){
@@ -2318,6 +2384,7 @@ function loadLevel(){
   GRID=info.grid;EMPTY_R=info.emptyR;EMPTY_C=info.emptyC;CELL_NUM=info.cellNum;
   CURRENT_SHAPE_SET=shapeSetFor(GRID, info.local);
   logAnalyticsEvent('level_start', {level_name: String(LEVEL+1)});
+  ilPrepareIfNear();
 
   // State sıfırla
   Object.keys(pieces).forEach(k=>delete pieces[k]);
